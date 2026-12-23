@@ -49,6 +49,11 @@ def get_divergence_free_graph(relations, div, rel):
 
     divergence_matrices = {}
 
+    # Several qualifiers can link the same event and object. An event occurs
+    # once in the trace, with event IDs breaking timestamp ties consistently.
+    relations = relations.drop_duplicates(["ocel:eid", "ocel:oid"]).sort_values(
+        ["ocel:timestamp", "ocel:eid"]
+    )
     for ot in relations["ocel:type"].unique():
 
         sub_log = relations[relations["ocel:type"] == ot]

@@ -38,9 +38,6 @@ def apply(
     df2_graph, divergence_matrices = get_divergence_free_graph(relations, div, rel)
 
     powl_model = discover_from_dfg(df2_graph, variant=powl_miner_variant)
-    import powl
-
-    powl.view(powl_model)
     oc_powl = load_oc_powl(powl_model, rel, div, con, defi)
     ocpn = convert_ocpowl_to_ocpn(oc_powl, divergence_matrices)
 
