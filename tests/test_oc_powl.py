@@ -78,3 +78,85 @@ def test_flattening_orders_ties_before_mining(monkeypatch):
     monkeypatch.setattr(miner, "powl_miner", check_trace)
     log = make_log([("2", "b", "o", "order"), ("1", "a", "o", "order")])
     miner.apply(log, parameters={"powl_miner_variant": powl.POWLDiscoveryVariant.DECISION_GRAPH_CYCLIC})
+
+
+def annotated(model, labels, divergent=(), deficient=()):
+    from powl.objects.oc_powl import load_oc_powl
+
+    return load_oc_powl(
+        model,
+        {a: {"item", "order"} if a in deficient else {"order"} for a in labels},
+        {a: {"order"} if a in divergent else set() for a in labels},
+        {a: set() for a in labels},
+        {a: {"item"} if a in deficient else set() for a in labels},
+    )
+
+
+def test_optional_repetition_survives_projection_and_deficiency():
+    from powl.discovery.object_centric.variants.oc_powl.utils.ocpn_conversion import (
+        handle_deficiency, project_oc_powl,
+    )
+
+    for deficient in [set(), {"a"}]:
+        model = annotated(powl.Activity("a", min_freq=0, max_freq=None), ["a"], deficient=deficient)
+        expanded, _ = handle_deficiency(model)
+        projection = project_oc_powl(expanded, "order", set())
+        assert projection.freq_range() == (0, None)
+
+
+def test_silent_branches_are_local_and_have_no_interaction_annotations():
+    model = annotated(powl.xor([powl.Activity("a"), powl.Activity(None)]), ["a"])
+    assert model.oc_children[1].get_object_types() == set()
+
+
+def test_deficient_variants_keep_divergence_neighbors_and_original_labels():
+    from powl.discovery.object_centric.variants.oc_powl.utils.ocpn_conversion import (
+        convert_ocpowl_to_ocpn,
+    )
+
+    # Both variants of a and b must be in a single repeatable region before c.
+    a = "allocate<|>priority"
+    collision = a + "<|>['order']"
+    labels = [a, "b", collision]
+    model = annotated(powl.sequence([powl.Activity(x) for x in labels]), labels,
+                      divergent={a, "b"}, deficient={a})
+    result = convert_ocpowl_to_ocpn(model, {"order": {frozenset((a, "b"))}, "item": set()})
+    net, _, _ = result["petri_nets_with_duplicates"]["order"]
+    visible = [t.label for t in net.transitions if t.label is not None]
+    assert sorted(visible) == sorted([a, a, "b", collision])
+    assert len(result["activities"]) == 4
+    assert accepts(result["petri_nets_with_duplicates"]["order"], ["b", a, "b", collision])
+
+
+def accepts(workflow, trace):
+    from pm4py.objects.petri_net import semantics
+
+    net, initial, final = workflow
+    todo, seen = [(initial, 0)], set()
+    while todo:
+        marking, i = todo.pop()
+        if (marking, i) in seen:
+            continue
+        seen.add((marking, i))
+        if i == len(trace) and marking == final:
+            return True
+        for t in semantics.enabled_transitions(net, marking):
+            if t.label is None or (i < len(trace) and t.label == trace[i]):
+                todo.append((semantics.execute(t, net, marking), i + (t.label is not None)))
+    return False
+
+
+def test_flower_contraction_keeps_only_shared_order_constraints():
+    from powl.discovery.object_centric.variants.oc_powl.utils.ocpn_conversion import (
+        convert_ocpowl_to_ocpn,
+    )
+    from powl.objects.tagged_powl.partial_order import PartialOrder
+
+    a, b, x, y, z = [powl.Activity(label) for label in "abxyz"]
+    # Contracting x and y must not invent a < b from a < x and y < b.
+    po = PartialOrder([a, b, x, y, z], [(a, x), (y, b), (x, z), (y, z)])
+    model = annotated(po, "abxyz", divergent={"x", "y"})
+    result = convert_ocpowl_to_ocpn(model, {"order": {frozenset(("x", "y"))}})
+    workflow = result["petri_nets"]["order"]
+    assert accepts(workflow, "ybaxz")
+    assert not accepts(workflow, "abzxy")

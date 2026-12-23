@@ -68,10 +68,7 @@ def load_oc_powl(
 ) -> ObjectCentricPOWL:
     if isinstance(flat_model, Activity):
         if flat_model.is_silent():
-            all_types = set(sum([list(v) for v in related.values()], []))
-            return LeafNode(
-                Activity(label=None), all_types, all_types, all_types, all_types
-            )
+            return LeafNode(flat_model, set(), set(), set(), set())
         else:
             activity = flat_model.label
             return LeafNode(
