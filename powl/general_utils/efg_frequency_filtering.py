@@ -1,12 +1,21 @@
-from typing import TypeVar
+from collections import Counter
 
 from pm4py.algo.discovery.inductive.dtypes.im_ds import IMDataStructureUVCL
-from pm4py.statistics.eventually_follows.uvcl.get import apply as to_efg
 from pm4py.objects.dfg import util as dfu
 
 from powl.discovery.total_order_based.inductive.dtypes.partial_order import IMDataStructurePOT
 
-T = TypeVar("T", bound=IMDataStructureUVCL)
+
+def to_efg(obj: IMDataStructureUVCL):
+    """Count all ordered pairs without enumerating repeated positions."""
+    counts = Counter()
+    for trace, frequency in obj.data_structure.items():
+        seen = Counter()
+        for activity in trace:
+            for earlier, occurrences in seen.items():
+                counts[earlier, activity] += occurrences * frequency
+            seen[activity] += 1
+    return dict(counts)
 
 
 def filter_efg_based_on_filtered_dfg(obj, alphabet, dfg, filtering_threshold):

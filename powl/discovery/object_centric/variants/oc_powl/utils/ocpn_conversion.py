@@ -1,3 +1,6 @@
+from collections import defaultdict
+from itertools import combinations, product
+
 from pm4py.objects.petri_net.obj import Marking, PetriNet
 
 from powl.conversion.utils.pn_reduction import add_arc_from_to
@@ -25,11 +28,13 @@ def clone_workflow_net(
     fm: Marking,
     name_suffix: str = "_copy",
     label_delimiter: str = "<|>",
+    original_labels: dict[str, str] | None = None,
 ):
     """
     Create a deep copy of a Petri net and its initial/final markings.
     - Appends `name_suffix` to place/transition names.
-    - If a transition label contains `label_delimiter`, keeps only the part before it.
+    - Restore generated labels explicitly, falling back to delimiter-based
+      decoding for callers without a variant mapping.
     """
     mapping = {}
 
@@ -42,7 +47,9 @@ def clone_workflow_net(
 
     for t in net.transitions:
         label = t.label
-        if label and label_delimiter in label:
+        if original_labels is not None:
+            label = original_labels.get(label, label)
+        elif label and label_delimiter in label:
             label = label.split(label_delimiter, 1)[0].strip()
         new_t = PetriNet.Transition(name=f"{t.name}{name_suffix}", label=label)
         new_net.transitions.add(new_t)
@@ -112,7 +119,28 @@ def _project_complex_graph_local_abstraction_of_diverging(oc_powl, object_type, 
             oc_powl.oc_children[i], object_type, div_edges
         )
 
-    return oc_powl.flat_model.map_nodes(mapping)
+    model = oc_powl.flat_model
+    if isinstance(model, PartialOrder) and len(parts) < len(diverging):
+        # An order between individual children need not hold for their entire
+        # flowers. For example, a < x and y < b must not imply a < b when
+        # x and y share a flower.
+        groups = defaultdict(list)
+        for child, image in mapping.items():
+            groups[image].append(child)
+        order = model.get_transitive_closure()
+        return PartialOrder(
+            nodes=groups,
+            edges=[
+                (left, right)
+                for left, right in product(groups, repeat=2)
+                if left is not right and all(
+                    order.has_edge(u, v) for u, v in product(groups[left], groups[right])
+                )
+            ],
+            min_freq=model.min_freq,
+            max_freq=model.max_freq,
+        )
+    return model.map_nodes(mapping)
 
 
 def _project_complex_graph(oc_powl, object_type, related_activities, div_edges) -> PartialOrder | ChoiceGraph:
@@ -166,7 +194,7 @@ def project_oc_powl(oc_powl: ObjectCentricPOWL, object_type, div_edges):
         activity = oc_powl.activity
         if object_type in oc_powl.get_type_information()[(activity, "div")]:
             return generate_flower_model([Activity(label=activity)])
-        return Activity(label=activity)
+        return oc_powl.flat_model.clone()
 
     assert isinstance(oc_powl, ComplexModel)
     related_activities = set(
@@ -228,7 +256,7 @@ def _partition_children(oc_powl, diverging, related_activities, div_edges):
     return parts
 
 
-def handle_deficiency(oc_powl: ObjectCentricPOWL):
+def handle_deficiency(oc_powl: ObjectCentricPOWL, reserved=None):
     """
     Resolve deficient activities by expanding one ambiguous leaf into an XOR over
     all concrete object-type combinations it may involve.
@@ -252,44 +280,45 @@ def handle_deficiency(oc_powl: ObjectCentricPOWL):
     The original leaf is then replaced by an XOR over these explicit variants.
     """
 
+    if reserved is None:
+        reserved = oc_powl.get_activities()
+
     if isinstance(oc_powl, LeafNode):
-        if oc_powl.activity == "":
-            return oc_powl, []
-        else:
-            from itertools import chain, combinations
+        optional = sorted(oc_powl.related & oc_powl.deficient)
+        if not optional:
+            return oc_powl, {}
 
-            stable_types = oc_powl.related - oc_powl.deficient
-            variable_types = oc_powl.related & oc_powl.deficient
-            if variable_types:
-                ot_sets = [
-                    stable_types | {c for c in comb}
-                    for comb in chain.from_iterable(
-                        combinations(variable_types, n)
-                        for n in range(len(variable_types) + 1)
-                    )
-                ]
-
-                mapping = {}
-                for ots in ot_sets:
-                    transition = Activity(
-                        oc_powl.activity + "<|>" + str(sorted(list(ots)))
-                    )
-                    mapping[transition] = LeafNode(
-                        transition=transition,
-                        related=ots,
-                        convergent=oc_powl.convergent & ots,
-                        deficient=set(),
-                        divergent=oc_powl.divergent & ots,
-                    )
-                flat_model = generate_xor(children=list(mapping.keys()))
-                return ComplexModel(flat_model=flat_model, mapping=mapping), [
-                    oc_powl.activity
-                ]
-            else:
-                return oc_powl, []
+        stable = oc_powl.related - oc_powl.deficient
+        mapping = {}
+        original_labels = {}
+        for n in range(len(optional) + 1):
+            for subset in combinations(optional, n):
+                ots = stable.union(subset)
+                if not ots:
+                    # An empty synchronization domain is a local skip.
+                    transition = silent_activity()
+                else:
+                    label = f"{oc_powl.activity}<|>{sorted(ots)}"
+                    while label in reserved:
+                        label += "<|>"
+                    reserved.add(label)
+                    original_labels[label] = oc_powl.activity
+                    transition = Activity(label)
+                mapping[transition] = LeafNode(
+                    transition=transition,
+                    related=ots,
+                    convergent=oc_powl.convergent & ots,
+                    deficient=set(),
+                    divergent=oc_powl.divergent & ots,
+                )
+        # Each iteration chooses its own participation set.
+        flat_model = xor(
+            mapping, min_freq=oc_powl.flat_model.min_freq, max_freq=oc_powl.flat_model.max_freq
+        )
+        return ComplexModel(flat_model, mapping), original_labels
 
     assert isinstance(oc_powl, ComplexModel)
-    sub_results = [handle_deficiency(sub) for sub in oc_powl.oc_children]
+    sub_results = [handle_deficiency(sub, reserved) for sub in oc_powl.oc_children]
     flat_children = [child[0].flat_model for child in sub_results]
     flat_to_oc_mapping = {
         flat_children[i]: sub_results[i][0] for i in range(len(sub_results))
@@ -306,9 +335,20 @@ def handle_deficiency(oc_powl: ObjectCentricPOWL):
     else:
         raise NotImplementedError
 
-    return ComplexModel(new_flat_model, flat_to_oc_mapping), sum(
-        [sub[1] for sub in sub_results], []
-    )
+    original_labels = {key: value for _, labels in sub_results for key, value in labels.items()}
+    return ComplexModel(new_flat_model, flat_to_oc_mapping), original_labels
+
+
+def _lift_neighbors(edges, related, original_labels):
+    """Connect all participating variants of each pair of divergent activities."""
+    variants = defaultdict(set)
+    for label in related:
+        variants[original_labels.get(label, label)].add(label)
+    return {
+        frozenset(pair)
+        for a, b in edges
+        for pair in product(variants[a], variants[b])
+    }
 
 
 def convert_ocpowl_to_ocpn(oc_powl: ObjectCentricPOWL, divergence_matrices):
@@ -320,26 +360,22 @@ def convert_ocpowl_to_ocpn(oc_powl: ObjectCentricPOWL, divergence_matrices):
     convergent_activities = {}
     activities = set()
     # Expand activities that are marked as deficient into several alternative variants (XORs) based on subsets of object types.
-    oc_powl, special_activities = handle_deficiency(oc_powl)
+    oc_powl, original_labels = handle_deficiency(oc_powl)
+    info = oc_powl.get_type_information()
 
     for ot in oc_powl.get_object_types():
-        powl_model = project_oc_powl(oc_powl, ot, divergence_matrices[ot])
+        related = {a for a in oc_powl.get_activities() if ot in info[a, "rel"]}
+        neighbors = _lift_neighbors(divergence_matrices[ot], related, original_labels)
+        powl_model = project_oc_powl(oc_powl, ot, neighbors)
         powl_model = powl_model.normalize()
         from powl.conversion.converter import apply as to_pn
 
         net, im, fm = to_pn(powl_model)
         nets[ot] = net, im, fm
-        nets_duplicates[ot] = clone_workflow_net(net, im, fm, label_delimiter="<|>")
-        activities.update(
-            {
-                a
-                for a in oc_powl.get_activities()
-                if ot in oc_powl.get_type_information()[(a, "rel")]
-            }
-        )
+        nets_duplicates[ot] = clone_workflow_net(net, im, fm, original_labels=original_labels)
+        activities.update(related)
         convergent_activities[ot] = {
-            a: ot in oc_powl.get_type_information()[(a, "con")]
-            for a in oc_powl.get_activities()
+            a: ot in info[a, "con"] for a in oc_powl.get_activities()
         }
 
     ocpn = {

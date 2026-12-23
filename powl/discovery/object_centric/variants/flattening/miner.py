@@ -35,8 +35,9 @@ def apply(ocel: OCEL, parameters: Optional[Dict[Any, Any]] = None) -> Dict[str, 
         Parameters of the algorithm, including:
         - Parameters.EVENT_ACTIVITY => the activity attribute to be used
         - Parameters.OBJECT_TYPE => the object type attribute to be used
-        - Parameters.DOUBLE_ARC_THRESHOLD => the threshold for the attribution of the "double arc", as
-        described in the paper.
+        - Parameters.DOUBLE_ARC_THRESHOLD => mark an arc variable when the fraction of
+          single-object events among participating events is strictly below this threshold.
+        - time_ordering => use timestamp-induced partial orders instead of total traces (default False).
         - Parameters.DIAGNOSTICS_WITH_TBR => performs token-based replay and stores the result in the return dict
 
     Returns
@@ -80,10 +81,10 @@ def apply(ocel: OCEL, parameters: Optional[Dict[Any, Any]] = None) -> Dict[str, 
         Parameters.DOUBLE_ARC_THRESHOLD, parameters, 0.8
     )
 
-    if Parameters.POWL_MINER_VARIANT in parameters:
-        powl_miner_variant = parameters[Parameters.POWL_MINER_VARIANT]
-    else:
-        powl_miner_variant = POWLDiscoveryVariant.MAXIMAL
+    powl_miner_variant = parameters.get(
+        Parameters.POWL_MINER_VARIANT,
+        parameters.get(Parameters.POWL_MINER_VARIANT.value, POWLDiscoveryVariant.MAXIMAL),
+    )
 
     diagnostics_with_tbr = exec_utils.get_param_value(
         Parameters.DIAGNOSTICS_WITH_TBR, parameters, False
@@ -102,31 +103,18 @@ def apply(ocel: OCEL, parameters: Optional[Dict[Any, Any]] = None) -> Dict[str, 
 
         is_activity_double = {}
         for act in activities_eo:
-            ev_obj_count = Counter([x[0] for x in activities_eo[act]])
-            this_single_amount = 0
-            for y in ev_obj_count.values():
-                if y == 1:
-                    this_single_amount += 1
-            this_single_amount = this_single_amount / len(ev_obj_count)
-
-            if this_single_amount <= double_arc_threshold:
-                is_activity_double[act] = True
-            else:
-                is_activity_double[act] = False
+            counts = Counter(eid for eid, oid in set(activities_eo[act]))
+            single_fraction = sum(n == 1 for n in counts.values()) / len(counts)
+            is_activity_double[act] = single_fraction < double_arc_threshold
 
         double_arcs_on_activity[ot] = is_activity_double
 
-        im_parameters = copy(parameters)
-        # disables the fallthroughs, as computing the model on a myriad of different object types
-        # could be really expensive
-        im_parameters["disable_fallthroughs"] = True
-        # for performance reasons, also disable the strict sequence cut (use
-        # the normal sequence cut)
-        im_parameters["disable_strict_sequence_cut"] = True
-
         flat_log = flattening.flatten(ocel, ot, parameters=parameters)
-
-        powl = powl_miner(flat_log, variant=powl_miner_variant)
+        flat_log = flat_log.sort_values(["time:timestamp", ocel.event_id_column])
+        powl = powl_miner(
+            flat_log, variant=powl_miner_variant,
+            time_ordering=parameters.get("time_ordering", False),
+        )
         petri_net = powl_converter(powl)
 
         if diagnostics_with_tbr:
