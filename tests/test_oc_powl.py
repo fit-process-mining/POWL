@@ -43,6 +43,39 @@ def test_ocel_discovery_does_not_open_a_viewer(monkeypatch):
     assert result["activities"] == {"pack"}
 
 
+def test_public_oc_powl_respects_miner_variant():
+    log = make_log([
+        (f"{i}-{j}", label, str(i), "order")
+        for i, trace in enumerate(["ac", "ad", "bd"])
+        for j, label in enumerate(trace)
+    ])
+    graph = powl.discover_petri_net_from_ocel(log)
+    tree = powl.discover_petri_net_from_ocel(
+        log, parameters={"powl_miner_variant": powl.POWLDiscoveryVariant.TREE}
+    )
+    # A choice graph preserves the dependency between the two decisions.
+    assert not accepts(graph["petri_nets"]["order"], "bc")
+    assert accepts(tree["petri_nets"]["order"], "bc")
+
+
+@pytest.mark.parametrize("coverage, expected", [(2 / 3, {"a"}), (0.95, {"a", "b"})])
+def test_public_oc_powl_coverage_counts_distinct_events(coverage, expected):
+    log = make_log([
+        ("1", "a", "x", "order"), ("2", "a", "y", "order"),
+        ("3", "b", "x", "order"), ("3", "b", "y", "order"),
+    ])
+    result = powl.discover_petri_net_from_ocel(
+        log, parameters={"activity_coverage_threshold": coverage}
+    )
+    assert result["activities"] == expected
+
+
+def test_public_oc_powl_rejects_zero_coverage():
+    log = make_log([("1", "a", "x", "order")])
+    with pytest.raises(ValueError, match="coverage"):
+        powl.discover_petri_net_from_ocel(log, parameters={"activity_coverage_threshold": 0})
+
+
 def test_dfg_breaks_timestamp_ties_by_event_id_and_counts_each_object_once():
     log = make_log([("2", "b", "o", "order"), ("1", "a", "o", "order"),
                     ("1", "a", "o", "order")])

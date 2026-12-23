@@ -29,6 +29,12 @@ def apply(
     parameters: Optional[Dict[Any, Any]] = None,
 ) -> Dict[str, Any]:
 
+    if parameters:
+        powl_miner_variant = parameters.get("powl_miner_variant", powl_miner_variant)
+        activity_coverage_threshold = parameters.get(
+            "activity_coverage_threshold", activity_coverage_threshold
+        )
+
     relations = oc_log.relations
     relations = keep_most_frequent_activities(
         relations, coverage=activity_coverage_threshold

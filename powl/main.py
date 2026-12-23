@@ -213,7 +213,13 @@ def discover(
 
 
 def discover_petri_net_from_ocel(ocel: OCEL, variant=OC_Variants.OC_POWL, parameters=None):
-    """Discover an object-centric process model from an OCEL event log."""
+    """Discover an object-centric process model from an OCEL event log.
+
+    For OC-POWL, pass a POWLDiscoveryVariant as parameters["powl_miner_variant"]
+    to select the DFG miner (default DECISION_GRAPH_CYCLIC). Set
+    parameters["activity_coverage_threshold"] to the fraction of events to
+    cover with the most frequent activities (default 1.0, no filtering).
+    """
     return oc_discovery(ocel, variant=variant, parameters=parameters)
 
 
