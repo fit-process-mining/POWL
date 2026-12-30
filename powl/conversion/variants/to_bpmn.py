@@ -443,6 +443,9 @@ def __update_paired_with_relation(G: nx.DiGraph, gateway_to_remove, successor):
 def __postprocess_graph(G: nx.DiGraph) -> nx.DiGraph:
     G_copy = G.copy()
     while True:
+        # Every rewrite removes one gateway. Comparing node counts avoids
+        # an expensive isomorphism search on symmetric choice graphs.
+        before = len(G_copy)
         gateways = [
             node
             for node, _ in G_copy.nodes(data=True)
@@ -459,11 +462,8 @@ def __postprocess_graph(G: nx.DiGraph) -> nx.DiGraph:
                 G_copy = __update_paired_with_relation(G_copy, gateway, successors[0])
                 G_copy.add_edge(predecessors[0], successors[0])
                 G_copy.remove_node(gateway)
-        # Check if G and G_copy are the same
-        if nx.is_isomorphic(G, G_copy):
-            break
-        G = G_copy.copy()
-    return G_copy
+        if len(G_copy) == before:
+            return G_copy
 
 
 def __print_powl(powl):

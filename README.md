@@ -113,6 +113,20 @@ powl.export(model, "with-resources.bpmn", activity_to_pool_lane=assignments)
 
 The file extension selects the export format: `.powl` for POWL JSON, or `.bpmn` for BPMN.
 
+## Generate random models
+
+Use a seed to reproduce a model for testing or simulation.
+
+```python
+from powl.general_utils import generate_powl
+
+model = generate_powl(min_activities=8, max_activities=8, min_children=3, seed=42)
+```
+
+Every composite has at least `min_children` children. The generator can exceed `max_children` at the last allowed depth to fit the remaining activities. If no activity count in the requested range works, it raises `ValueError`.
+
+In a partial order, `parallelism_prob` controls how often the generator skips a candidate edge. For example, if A precedes B and B precedes C, then A still precedes C even when the generator skips the edge from A to C. Use `0.0` for a sequence or `1.0` for full parallelism within each partial order.
+
 ## Reference
 
 Kourani, H., Park, G. & van der Aalst, W.M.P. A discovery technique for expressive yet sound process models. Process Sci 3, 14 (2026). https://doi.org/10.1007/s44311-026-00046-8
