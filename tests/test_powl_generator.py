@@ -2,6 +2,7 @@ import networkx as nx
 import pytest
 
 import powl
+from powl.conversion.variants.to_bpmn import apply as to_bpmn
 from powl.general_utils import generate_powl
 from powl.io.powl_json import dumps_powl_json, loads_powl_json
 from powl.objects import Activity, ChoiceGraph, PartialOrder, TaggedPOWL
@@ -83,6 +84,52 @@ def test_generate_powl_respects_activity_bounds_and_depth():
         assert _model_depth(model) <= 2
 
 
+def test_generate_powl_reserves_enough_leaves_for_every_composite():
+    # Five leaves require a split of 1 + 1 + 3. A fourth child would
+    # leave only two leaves for the nested composite.
+    for seed in range(25):
+        model = generate_powl(5, 5, min_children=3, max_children=4, seed=seed)
+        assert sorted(_count_activities(child) for child in model.children) == [1, 1, 3]
+        assert _model_depth(model) == 2
+        _assert_valid_powl(model)
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3, 5])
+def test_generate_powl_enforces_child_bounds_recursively(depth):
+    def check_children(node, remaining):
+        if isinstance(node, Activity):
+            return
+        assert remaining > 0
+        assert len(node.children) >= 4
+        if remaining > 1:
+            assert len(node.children) <= 5
+        for child in node.children:
+            check_children(child, remaining - 1)
+
+    for seed in range(20):
+        model = generate_powl(14, 23, max_depth=depth, min_children=4, max_children=5, seed=seed)
+        assert 14 <= _count_activities(model) <= 23
+        check_children(model, depth)
+        _assert_valid_powl(model)
+
+
+def test_generate_powl_skips_impossible_activity_counts_in_a_range():
+    for seed in range(10):
+        single = generate_powl(1, 2, min_children=3, seed=seed)
+        assert isinstance(single, Activity)
+        # With ternary branching, 4 and 6 leaves are both impossible at
+        # depth 3. A third expansion would need at least 7 leaves.
+        model = generate_powl(4, 6, max_depth=3, min_children=3, max_children=3, seed=seed)
+        assert _count_activities(model) == 5
+        assert len(model.children) == 3
+
+
+def test_generate_powl_allows_overflow_only_at_the_last_level():
+    model = generate_powl(6, 6, max_depth=2, min_children=3, max_children=3, seed=0)
+    assert sorted(_count_activities(child) for child in model.children) == [1, 1, 4]
+    assert _model_depth(model) == 2
+
+
 def test_generate_powl_depth_zero_produces_single_activity():
     model = generate_powl(min_activities=1, max_activities=5, max_depth=0, seed=7)
 
@@ -153,6 +200,21 @@ def test_generate_powl_parallelism_prob_extremes():
             assert len(list(nx.dag_longest_path(node.graph))) == len(node.children)
 
 
+def test_generate_powl_partial_orders_preserve_indirect_precedence():
+    model = generate_powl(3, 3, max_depth=1, choice_prob=0, parallelism_prob=0, seed=0)
+    a, b, c = model.children
+    assert model.get_edges() == {(a, b), (b, c)}
+    assert model.get_transitive_closure().has_edge(a, c)
+
+    for seed in range(10):
+        model = generate_powl(12, 12, max_depth=1, choice_prob=0, parallelism_prob=0.5, seed=seed)
+        _assert_valid_powl(model)
+        closure = model.get_transitive_closure()
+        positions = {child: i for i, child in enumerate(model.children)}
+        assert all(positions[u] < positions[v] for u, v in closure.edges)
+        assert set(nx.transitive_reduction(closure).edges) == model.get_edges()
+
+
 def test_generate_powl_choice_merge_and_cycle_controls():
     # Pure XOR: no internal edges, every child is both start and end
     xor_model = generate_powl(
@@ -189,24 +251,21 @@ def test_generate_powl_choice_merge_and_cycle_controls():
                 merged_edges_total += len(node.get_edges())
     assert merged_edges_total > 0
 
-    # Cyclic choice graphs: cycles should appear
-    found_cycle = False
-    for seed in range(10):
+    # A cycle is guaranteed, including the do-redo fallback without merges.
+    for merge_prob in (0.0, 0.5, 1.0):
         cyclic_model = generate_powl(
             min_activities=6,
             max_activities=8,
             max_depth=2,
             choice_prob=1.0,
-            choice_merge_prob=0.5,
+            choice_merge_prob=merge_prob,
             choice_cycle_prob=1.0,
-            seed=seed,
+            seed=0,
         )
         for node in _collect_nodes(cyclic_model):
             if isinstance(node, ChoiceGraph):
                 _assert_valid_powl(node)
-                if not nx.is_directed_acyclic_graph(node.graph):
-                    found_cycle = True
-    assert found_cycle
+                assert not nx.is_directed_acyclic_graph(node.graph)
 
 
 def test_generate_powl_frequency_tags_and_duplicates():
@@ -232,7 +291,33 @@ def test_generate_powl_frequency_tags_and_duplicates():
     )
     assert all(n.min_freq == 0 and n.max_freq is None for n in _collect_nodes(tagged))
     dup_labels = [a.label for a in _collect_activities(tagged)]
+    assert len(dup_labels) == 8
     assert set(dup_labels) == {"A"}
+
+
+def test_generate_powl_dense_cyclic_choice_converts_to_bpmn():
+    size = 13
+    model = generate_powl(
+        min_activities=size,
+        max_activities=size,
+        max_depth=1,
+        choice_prob=1.0,
+        choice_merge_prob=1.0,
+        choice_cycle_prob=1.0,
+        skippable_prob=0.0,
+        repeatable_prob=0.0,
+        seed=8,
+    )
+    # Each child can transition to every other child. The resulting symmetry
+    # makes testing graph isomorphism during gateway cleanup very expensive.
+    assert len(model.get_edges()) == size * (size - 1)
+    bpmn, graph, _ = to_bpmn(model)
+    assert {node.name for node in bpmn.get_nodes() if node.name} == {
+        child.label for child in model.children
+    }
+    # One join and one split per activity, plus the start and end events.
+    assert len(graph) == 3 * size + 2
+    assert len(bpmn.get_flows()) == len(model.get_edges()) + 2 * size + 2
 
 
 def test_generate_powl_integrates_with_json_petri_net_bpmn_and_visualization():
@@ -267,9 +352,7 @@ def test_generate_powl_integrates_with_json_petri_net_bpmn_and_visualization():
         assert len(bpmn.get_nodes()) > 0
         assert len(bpmn.get_flows()) > 0
 
-        # Visualization graph construction
-        gviz = powl_visualizer.apply(model)
-        assert gviz is not None
+        assert "<svg" in powl_visualizer.apply(model)
 
 
 @pytest.mark.parametrize(
@@ -281,6 +364,8 @@ def test_generate_powl_integrates_with_json_petri_net_bpmn_and_visualization():
         {"min_activities": 2, "max_depth": 0},
         {"min_children": 1},
         {"min_children": 4, "max_children": 2},
+        {"min_activities": 2, "max_activities": 3, "min_children": 4},
+        {"min_activities": 6, "max_activities": 6, "min_children": 3, "max_children": 3},
         {"choice_prob": -0.1},
         {"choice_prob": 1.1},
         {"choice_merge_prob": 1.5},
@@ -294,3 +379,11 @@ def test_generate_powl_integrates_with_json_petri_net_bpmn_and_visualization():
 def test_generate_powl_rejects_invalid_parameters(kwargs):
     with pytest.raises(ValueError):
         generate_powl(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "name", ["min_activities", "max_activities", "max_depth", "min_children", "max_children"]
+)
+def test_generate_powl_rejects_fractional_counts(name):
+    with pytest.raises(TypeError, match=name):
+        generate_powl(**{name: 2.5})
